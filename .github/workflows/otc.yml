@@ -1,0 +1,44 @@
+# 每個交易日收盤後抓上櫃收盤價，存成 otc.json 給記帳 App 讀
+# 放在 GitHub 的位置：.github/workflows/otc.yml
+name: 更新上櫃收盤價
+on:
+  schedule:
+    - cron: '17 8 * * 1-5'   # 台灣時間 16:17
+    - cron: '43 11 * * 1-5'  # 台灣時間 19:43，再抓一次以防漏掉
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: 下載並整理
+        run: |
+          curl -fsSL --retry 4 --retry-delay 20 --retry-all-errors -m 60 -o /tmp/otc_raw.json \
+            'https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?type=EW&response=json'
+          python3 - <<'PY'
+          import json, re
+          d = json.load(open('/tmp/otc_raw.json', encoding='utf-8'))
+          t = d['tables'][0]
+          f = [x.strip() for x in t['fields']]
+          c, p, g = f.index('代號'), f.index('收盤'), f.index('漲跌')
+          prices = {}
+          for r in t['data']:
+              price = r[p].replace(',', '').strip()
+              if re.fullmatch(r'\d+(\.\d+)?', price):
+                  prices[r[c].strip()] = [price, r[g].strip()]
+          assert len(prices) > 500, f'只有 {len(prices)} 檔，資料不完整，不更新'
+          day = f"{d['date'][:4]}-{d['date'][4:6]}-{d['date'][6:]}"
+          json.dump({'date': day, 'prices': prices}, open('otc.json', 'w'), separators=(',', ':'))
+          print(day, len(prices))
+          PY
+      - name: 有變動才存檔
+        run: |
+          git add otc.json
+          git diff --cached --quiet && exit 0
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git commit -m '更新上櫃收盤價'
+          git push

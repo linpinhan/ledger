@@ -190,7 +190,7 @@ function stockView() {
     <div class="row" style="margin-top:6px"><span class="sub">損益平衡價</span><span class="num">${dec(r.even)} 元</span></div>
     ${diff === null ? '' : `<div class="row"><span class="sub">${s.src === 'close' ? '比前一天' : '比上次輸入'}</span><span class="num ${cls(diff)}">${signed(diff, dec)} 元${s.prev ? `（${dec(Math.abs(diff / s.prev * 100))}%）` : ''}</span></div>`}
     <div class="acts" ${typed ? '' : 'style="grid-template-columns:1fr 1fr"'}><button data-act="trade" data-side="buy" data-stock="${s.id}">買進</button><button data-act="trade" data-side="sell" data-stock="${s.id}">賣出</button>${typed ? `<button data-act="price" data-id="${s.id}">輸入現價</button>` : ''}</div>
-    <div class="row" style="margin-top:6px"><span class="sub">${none ? '' : `${s.priceDate.slice(5).replace('-', '/')} ${s.src === 'close' ? '收盤價' : '自己輸入'}`}</span><button class="link" data-act="history" data-id="${s.id}">買賣紀錄 ›</button></div></div>`;
+    <div class="row" style="margin-top:6px"><span class="sub">${none ? '' : `${s.priceDate.slice(5).replace('-', '/')} ${s.src === 'close' ? '收盤價' : '自己輸入'}`}</span><span class="links"><button class="link red" data-act="delstock" data-id="${s.id}" aria-label="刪除${esc(s.name)}">刪除</button><button class="link" data-act="history" data-id="${s.id}">買賣紀錄 ›</button></span></div></div>`;
   }).join('');
   if (gone.length) html += '<h3>已經賣完</h3><div class="list">' + gone.map(({ s, r }) =>
     `<button class="item" data-act="history" data-id="${s.id}"><span class="row"><span>${esc(s.name)}</span><span class="num ${cls(r.realized)}">${signed(r.realized)} 元</span></span></button>`).join('') + '</div>';
@@ -317,12 +317,24 @@ function historyDialog(id) {
   open(`<h2>${esc(s.name)} 買賣紀錄</h2><p class="sub">點一筆可以修改或刪除</p>` + tradesOf(id).sort(byNewest).map(t =>
     `<button class="item" data-act="trade" data-side="${t.side}" data-stock="${id}" data-id="${t.id}"><span class="row"><strong>${t.side === 'buy' ? '買進' : '賣出'}</strong><span class="num">${t.shares.toLocaleString()} 股 × ${dec(t.price)}</span></span>
     <span class="row sub"><span>${t.date}</span>${t.side === 'sell' ? `<span class="num ${cls(r.realizedById[t.id])}">${signed(r.realizedById[t.id])} 元</span>` : ''}</span></button>`).join('')
-    + `${r.shares ? '' : `<button class="wide" style="margin-bottom:10px" data-act="trade" data-side="buy" data-stock="${id}">再買進</button>`}<button class="wide" data-act="close">關閉</button>`);
+    + `${r.shares ? '' : `<button class="wide" style="margin-bottom:10px" data-act="trade" data-side="buy" data-stock="${id}">再買進</button>`}<div class="btns"><button class="danger" data-act="delstock" data-id="${id}">刪除整檔</button><button data-act="close">關閉</button></div>`);
 }
 
-function confirmDialog(msg, yes, onYes) {
+function confirmDialog(msg, yes, onYes, detail = '') {
   form = { kind: 'confirm', onYes };
-  open(`<h2>${esc(msg)}</h2><div class="btns"><button data-act="close">取消</button><button class="danger" data-act="yes">${esc(yes)}</button></div>`);
+  open(`<h2>${esc(msg)}</h2>${detail ? `<p>${esc(detail)}</p>` : ''}<div class="btns"><button data-act="close">取消</button><button class="danger" data-act="yes">${esc(yes)}</button></div>`);
+}
+
+// 一次刪掉整檔股票和它所有的買賣紀錄（只刪這個帳戶的）
+function deleteStock(id) {
+  const s = stockOf(id), list = tradesOf(id);
+  const sold = list.some(t => t.side === 'sell') ? '，已賣出的賺賠也會一起消失' : '';
+  confirmDialog(`要刪除「${acctName(s.acct)}」的${s.name}嗎？`, '刪除', () => {
+    if (commit(n => {
+      n.trades = n.trades.filter(t => t.stockId !== id);
+      n.stocks = n.stocks.filter(x => x.id !== id);
+    })) toast(`已刪除${s.name}`);
+  }, `${list.length} 筆買賣紀錄會全部刪除${sold}，刪了就不能復原。`);
 }
 
 function setPrice(n, id, price, date) {
@@ -545,6 +557,7 @@ document.addEventListener('click', ev => {
     acctpick() { if (commit(n => { n.acct = Number(v); })) { $('#dlg').close(); scrollTo(0, 0); } },
     price() { priceForm(id); },
     history() { historyDialog(id); },
+    delstock() { deleteStock(id); },
     close() { $('#dlg').close(); },
     'ask-delete': askDelete,
     yes() { const run = form.onYes; $('#dlg').close(); run(); },

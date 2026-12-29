@@ -1,0 +1,14 @@
+# 預設全部不上傳，只放行程式檔，避免備份檔（真實帳目）被公開
+/*
+!/.gitignore
+!/.github/
+!/index.html
+!/app.js
+!/calc.js
+!/stocks.js
+!/sw.js
+!/manifest.webmanifest
+!/icon-192.png
+!/icon-512.png
+!/otc.json
+.DS_Store
