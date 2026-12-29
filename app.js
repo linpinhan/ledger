@@ -394,9 +394,16 @@ function applyCloses() {
     s.prev = c.change === null ? null : Math.max(0, Math.round((c.price - c.change) * 1e4) / 1e4);
   }));
 }
+// 平日 13:30–20:00 還沒拿到當天收盤價：3 分鐘就能再抓；其他時間 30 分鐘
+function retryGap(now = new Date()) {
+  const min = now.getHours() * 60 + now.getMinutes();
+  const closed = now.getDay() % 6 && min >= 13 * 60 + 30 && min < 20 * 60;
+  const waiting = closed && heldStocks().some(s => s.code && (s.src !== 'close' || s.priceDate < ymd(now)));
+  return (waiting ? 3 : 30) * 60000;
+}
 async function updatePrices(manual) {
   if (priceState === 'loading' || !heldStocks().length) return;
-  if (!manual && Date.now() - lastTry < 30 * 60000) return applyCloses();
+  if (!manual && Date.now() - lastTry < retryGap()) return applyCloses();
   lastTry = Date.now();
   priceState = 'loading';
   if (tab === 'stock') render();
@@ -588,7 +595,7 @@ document.addEventListener('toggle', ev => { if (ev.target.id === 'cats') catOpen
 
 load();
 render();
-setInterval(rollDay, 20000);
+setInterval(() => { rollDay(); if (!document.hidden && !$('#dlg').open && retryGap() < 30 * 60000) updatePrices(); }, 20000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { rollDay(); updatePrices(); } });
 updatePrices();
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist(); // 請瀏覽器不要自動清掉資料

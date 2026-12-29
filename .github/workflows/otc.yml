@@ -3,12 +3,17 @@
 name: 更新上櫃收盤價
 on:
   schedule:
-    - cron: '17 8 * * 1-5'   # 台灣時間 16:17
-    - cron: '43 11 * * 1-5'  # 台灣時間 19:43，再抓一次以防漏掉
+    # 13:30 收盤後密集檢查，官方一公布就抓到；沒有新資料就什麼都不做
+    - cron: '37,44,51,58 5 * * 1-5'       # 台灣時間 13:37–13:58
+    - cron: '5,15,25,35,45,55 6 * * 1-5'  # 台灣時間 14:05–14:55
+    - cron: '17 8 * * 1-5'                # 台灣時間 16:17，以防漏掉
+    - cron: '43 11 * * 1-5'               # 台灣時間 19:43，以防漏掉
   workflow_dispatch:
   push:                    # 改了這個設定檔就立刻跑一次，確認能用
     branches: [main]
     paths: ['.github/workflows/otc.yml']
+concurrency:
+  group: otc
 permissions:
   contents: write
 jobs:
@@ -32,13 +37,15 @@ jobs:
               price = r[p].replace(',', '').strip()
               if re.fullmatch(r'\d+(\.\d+)?', price):
                   prices[r[c].strip()] = [price, r[g].strip()]
-          assert len(prices) > 500, f'只有 {len(prices)} 檔，資料不完整，不更新'
+          if len(prices) <= 500:
+              raise SystemExit(print(f'只有 {len(prices)} 檔，官方還沒公布完整，這次不更新'))
           day = f"{d['date'][:4]}-{d['date'][4:6]}-{d['date'][6:]}"
           json.dump({'date': day, 'prices': prices}, open('otc.json', 'w'), separators=(',', ':'))
           print(day, len(prices))
           PY
       - name: 有變動才存檔
         run: |
+          [ -f otc.json ] || exit 0
           git add otc.json
           git diff --cached --quiet && exit 0
           git config user.name 'github-actions[bot]'
