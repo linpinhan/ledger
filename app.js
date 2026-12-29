@@ -14,7 +14,7 @@ const signed = (n, f = nt) => (cls(n) === 'up' ? '▲ ' : cls(n) === 'down' ? '�
 
 const ACCTS = [1, 2, 3, 4]; // 股票帳戶編號
 const defaultNames = () => ACCTS.map(i => `帳戶 ${i}`);
-const empty = () => ({ acct: 1, acctNames: defaultNames(), entries: [], stocks: [], trades: [], discount: 10, lastBackup: null, nextId: 1 });
+const empty = () => ({ acct: 1, acctNames: defaultNames(), entries: [], stocks: [], trades: [], discount: 6, lastBackup: null, nextId: 1, feeRule: 6 });
 
 // 檢查資料格式，讀取與還原備份共用；不合格就丟錯
 function validate(d) {
@@ -28,6 +28,11 @@ function validate(d) {
   d.stocks.forEach(s => { if (!(isId(s.id) && isS(s.name) && isS(s.code) && isN(s.price) && isD(s.priceDate) && (s.prev === null || isN(s.prev)) && (s.closeDate === undefined || isD(s.closeDate)) && [undefined, 'close', 'manual', 'trade'].includes(s.src))) bad(); });
   d.stocks.forEach(s => { if (s.acct === undefined) s.acct = 1; if (!ACCTS.includes(s.acct)) bad(); }); // 舊資料沒有帳戶，歸到第一個
   const names = d.acctNames;
+  // 舊資料的手續費是用沒打折估的，一次換算成 6 折；和估算值不同的代表自己改過，保留
+  if (d.feeRule !== 6) {
+    d.trades.forEach(t => { if (t.fee === Calc.estimateFee(t.price, t.shares, 10)) t.fee = Calc.estimateFee(t.price, t.shares, 6); });
+    d.discount = 6;
+  }
   const ids = new Set(d.stocks.map(s => s.id));
   d.trades.forEach(t => { if (!(isId(t.id) && ids.has(t.stockId) && isD(t.date) && ['buy', 'sell'].includes(t.side) && isN(t.price) && isId(t.shares) && isN(t.fee) && isN(t.tax))) bad(); });
   const maxId = [...d.entries, ...d.stocks, ...d.trades].reduce((m, x) => Math.max(m, x.id), 0);
@@ -35,8 +40,8 @@ function validate(d) {
     acct: ACCTS.includes(d.acct) ? d.acct : 1,
     acctNames: Array.isArray(names) && names.length === ACCTS.length && names.every(x => isS(x) && x.trim()) ? names : defaultNames(),
     entries: d.entries, stocks: d.stocks, trades: d.trades,
-    discount: isN(d.discount) && d.discount > 0 && d.discount <= 10 ? d.discount : 10,
-    lastBackup: isD(d.lastBackup) ? d.lastBackup : null, nextId: maxId + 1
+    discount: isN(d.discount) && d.discount > 0 && d.discount <= 10 ? d.discount : 6,
+    lastBackup: isD(d.lastBackup) ? d.lastBackup : null, nextId: maxId + 1, feeRule: 6
   };
 }
 
@@ -210,7 +215,7 @@ function backupView() {
     <button class="wide" style="margin-top:10px" data-act="import">用備份檔還原</button></div>
     <div class="card"><div class="head">${I.table}<h2>匯出表格</h2></div><p>可以用 Excel 開啟。</p>
     <div class="btns"><button data-act="csv" data-v="money">收支表</button><button data-act="csv" data-v="stock">股票買賣表</button></div></div>
-    <div class="card"><div class="head">${I.cut}<h2>股票手續費折扣</h2></div><p class="sub">券商打 6 折就填 6，沒打折填 10。會用在之後新增的買賣，以及目前賺賠裡預估的賣出手續費。</p>
+    <div class="card"><div class="head">${I.cut}<h2>股票手續費折扣</h2></div><p class="sub">預設 6 折。券商折扣不同再改，沒打折填 10。會用在之後新增的買賣，以及目前賺賠裡預估的賣出手續費。</p>
     <form id="discount"><input name="discount" aria-label="手續費幾折" inputmode="decimal" value="${db.discount}"><button class="wide" style="margin-top:10px">儲存折扣</button></form></div></div>`;
 }
 
