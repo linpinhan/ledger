@@ -3,11 +3,12 @@
 name: 更新上櫃收盤價
 on:
   schedule:
-    # 13:30 收盤後密集檢查，官方一公布就抓到；沒有新資料就什麼都不做
-    - cron: '37,44,51,58 5 * * 1-5'       # 台灣時間 13:37–13:58
-    - cron: '5,15,25,35,45,55 6 * * 1-5'  # 台灣時間 14:05–14:55
-    - cron: '17 8 * * 1-5'                # 台灣時間 16:17，以防漏掉
-    - cron: '43 11 * * 1-5'               # 台灣時間 19:43，以防漏掉
+    # GitHub 的排程常常遲到，所以提早開始、在裡面等到官方公布當天收盤價為止
+    - cron: '41 4 * * 1-5'            # 台灣時間 12:41
+    - cron: '11,37 5 * * 1-5'         # 台灣時間 13:11、13:37
+    - cron: '7,37 6 * * 1-5'          # 台灣時間 14:07、14:37
+    - cron: '17 8 * * 1-5'            # 台灣時間 16:17，以防漏掉
+    - cron: '43 11 * * 1-5'           # 台灣時間 19:43，以防漏掉
   workflow_dispatch:
   push:                    # 改了這個設定檔就立刻跑一次，確認能用
     branches: [main]
@@ -19,14 +20,12 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 200
     steps:
       - uses: actions/checkout@v4
       - name: 下載並整理
         run: |
-          curl -fsSL --retry 4 --retry-delay 20 --retry-all-errors -m 60 -o /tmp/otc_raw.json \
-            'https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?type=EW&response=json'
-          python3 - <<'PY'
+          cat > /tmp/otc.py <<'PY'
           import json, re
           d = json.load(open('/tmp/otc_raw.json', encoding='utf-8'))
           t = d['tables'][0]
@@ -43,6 +42,17 @@ jobs:
           json.dump({'date': day, 'prices': prices}, open('otc.json', 'w'), separators=(',', ':'))
           print(day, len(prices))
           PY
+          while true; do
+            curl -fsSL --retry 2 --retry-delay 10 --retry-all-errors -m 60 -o /tmp/otc_raw.json \
+              'https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?type=EW&response=json' \
+              && python3 /tmp/otc.py || echo '這次沒抓到'
+            today=$(TZ=Asia/Taipei date +%F)
+            now=$(TZ=Asia/Taipei date +%H%M)
+            if grep -q "\"date\":\"$today\"" otc.json; then echo '已是今天的收盤價'; break; fi
+            # 只有平日排程、下午 3 點半以前才繼續等；放假日到時間就結束
+            if [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$now" -gt 1530 ]; then break; fi
+            sleep 120
+          done
       - name: 有變動才存檔
         run: |
           [ -f otc.json ] || exit 0
@@ -51,4 +61,5 @@ jobs:
           git config user.name 'github-actions[bot]'
           git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
           git commit -m '更新上櫃收盤價'
+          git pull --rebase
           git push
