@@ -430,7 +430,25 @@ async function getText(url) {
   if (!r.ok) throw new Error(r.status);
   return r.text();
 }
-// 上市：證交所允許瀏覽器直接讀。第一個網址當天就有，第二個較慢但格式穩定，當備用
+const twTime = ms => new Date(ms + 8 * 36e5).toISOString(); // 台灣時間，不受手機時區影響
+// 主要來源：鉅亨網報價，上市上櫃都有，13:30 收盤後約 1 分鐘就有收盤價。盤中的價格不採用
+async function fetchQuotes(codes, now = Date.now()) {
+  const list = codes.filter(c => /^[0-9A-Z]{4,7}$/.test(c)), quotes = [], map = {};
+  for (let i = 0; i < list.length; i += 50)
+    quotes.push(...JSON.parse(await getText('https://ws.api.cnyes.com/ws/api/v1/quote/quotes/' + list.slice(i, i + 50).map(c => `TWS:${c}:STOCK`).join(','))).data);
+  const t = twTime(now), day = t.slice(0, 10), hm = t.slice(11, 16);
+  const last = q => q[200007] ? twTime(q[200007] * 1000) : ''; // 最後成交時間，當天沒成交會是空的
+  // 收盤那一筆是 13:30；少數延後收盤的股票等到 13:35
+  const trading = q => last(q).startsWith(day) && hm < '13:35' && !(hm >= '13:31' && last(q).slice(11, 16) >= '13:30');
+  const waiting = quotes.some(trading);
+  const date = quotes.filter(q => !trading(q)).map(q => last(q).slice(0, 10)).sort().at(-1) || '';
+  for (const q of quotes) {
+    const d = last(q).slice(0, 10) || (waiting ? '' : date);
+    if (q[6] > 0 && d && !trading(q)) map[q[200010]] = { date: d, price: q[6], change: Number.isFinite(q[11]) ? q[11] : null };
+  }
+  return { map, date: waiting ? '' : date, missing: list.some(c => !map[c] && !quotes.some(q => q[200010] === c && trading(q))) };
+}
+// 備用來源：官方收盤報表，較晚公布。上市：證交所允許瀏覽器直接讀。第一個網址當天就有，第二個較慢但格式穩定，當備用
 async function fetchListed() {
   const map = {};
   try {
@@ -466,25 +484,41 @@ function applyCloses() {
     s.prev = c.change === null ? null : Math.max(0, Math.round((c.price - c.change) * 1e4) / 1e4);
   }));
 }
-// 平日 13:30–20:00 還沒拿到當天收盤價：3 分鐘就能再抓；其他時間 30 分鐘
+// 平日收盤後還沒拿到當天收盤價：14:00 前每 1 分鐘、20:00 前每 3 分鐘再抓；其他時間 30 分鐘
 function retryGap(now = new Date()) {
   const min = now.getHours() * 60 + now.getMinutes();
   const closed = now.getDay() % 6 && min >= 13 * 60 + 30 && min < 20 * 60;
   const waiting = closed && heldStocks().some(s => s.code && (s.src !== 'close' || s.priceDate < ymd(now)));
-  return (waiting ? 3 : 30) * 60000;
+  return (waiting ? (min < 14 * 60 ? 1 : 3) : 30) * 60000;
 }
+let lastOfficial = 0;
+const lastWeekday = () => { const d = new Date(); do d.setDate(d.getDate() - 1); while (!(d.getDay() % 6)); return ymd(d); };
 async function updatePrices(manual) {
   if (priceState === 'loading' || !(heldStocks().length || db.trades.some(t => t.date === today()))) return; // 今天剛賣光也要抓，才記得到今天
   if (!manual && Date.now() - lastTry < retryGap()) return applyCloses();
   lastTry = Date.now();
   priceState = 'loading';
   if (tab === 'stock') render();
-  const got = await Promise.allSettled([fetchListed(), fetchOtc()]);
-  const ok = got.filter(r => r.status === 'fulfilled').map(r => r.value);
-  closes = Object.assign({}, closes, ...ok);
-  ['listed', 'otc'].forEach((k, i) => { const c = got[i].status === 'fulfilled' && Object.values(got[i].value)[0]; if (c) markets[k] = c.date; });
-  priceState = got[0].status === 'fulfilled' ? 'ok' : 'fail';
-  if (priceState === 'fail') lastTry = 0;
+  const merge = map => { closes ||= {}; for (const [c, q] of Object.entries(map)) if (!closes[c] || q.date >= closes[c].date) closes[c] = q; };
+  const codes = [...new Set(db.stocks.map(x => x.code).filter(Boolean))];
+  let main = null;
+  try { main = await fetchQuotes(codes); merge(main.map); if (main.date) markets.listed = markets.otc = main.date; } catch { /* 改用官方報表 */ }
+  // 官方報表檔案大，只在主要來源抓不到，或盤中還缺前一個交易日的收盤價時才用
+  const needOld = heldStocks().some(x => x.code && !closes?.[x.code] && (noQuote(x) || x.priceDate < lastWeekday()));
+  let ok = !!main;
+  if (!main || ((main.missing || needOld) && (manual || Date.now() - lastOfficial > 30 * 60000))) {
+    lastOfficial = Date.now();
+    const got = await Promise.allSettled([fetchListed(), fetchOtc()]);
+    ['listed', 'otc'].forEach((k, i) => {
+      if (got[i].status !== 'fulfilled') return;
+      merge(got[i].value);
+      const c = Object.values(got[i].value)[0];
+      if (c && c.date > markets[k]) markets[k] = c.date;
+    });
+    ok ||= got[0].status === 'fulfilled';
+  }
+  priceState = ok ? 'ok' : 'fail';
+  if (!ok) lastTry = 0;
   applyCloses();
   keepDays();
   if (tab === 'stock') render();
