@@ -142,9 +142,19 @@ function daysCard() {
   return `<h3>每天收盤總值</h3>${list.length ? `<div class="list">${dayRow(list[0])}<button class="item more" data-act="days">看之前每一天 ›</button></div>`
     : '<div class="card sub">收盤價都更新後，就會自動記下這個帳戶當天的總值。</div>'}`;
 }
+// 依月份收起來，只有最近一個月先打開；月份那行是月底總值和整個月的股價漲跌
+function monthsOfDays(acct) {
+  const months = {};
+  daysOf(acct).forEach(h => (months[h.date.slice(0, 7)] ||= []).push(h));
+  return Object.entries(months).map(([k, list], i) => {
+    const [y, m] = k.split('-').map(Number), known = list.filter(h => h.gain !== null), gain = known.reduce((n, h) => n + h.gain, 0);
+    return `<details class="month" ${i ? '' : 'open'}><summary><div><div class="row"><span>${y} 年 ${m} 月</span><span class="num">${nt(list[0].value)} 元</span></div>
+      ${known.length ? `<div class="row"><span class="sub">整個月漲跌</span><span class="num ${cls(gain)}">${signed(gain)} 元</span></div>` : ''}</div></summary>${list.map(dayRow).join('')}</details>`;
+  }).join('');
+}
 function daysDialog() {
   form = null;
-  open(`<h2>${esc(acctName(db.acct))}　每天收盤總值</h2><p class="sub">「股價漲跌」是和上一次記錄比，不含買賣進出的錢。</p>${daysOf(db.acct).map(dayRow).join('')}<button class="wide" data-act="close">關閉</button>`);
+  open(`<h2>${esc(acctName(db.acct))}　每天收盤總值</h2><p class="sub">「股價漲跌」是和上一次記錄比，不含買賣進出的錢。</p>${monthsOfDays(db.acct)}<button class="wide" data-act="close">關閉</button>`);
 }
 
 const acctName = id => db.acctNames[id - 1];
