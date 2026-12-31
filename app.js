@@ -14,7 +14,7 @@ const signed = (n, f = nt) => (cls(n) === 'up' ? '▲ ' : cls(n) === 'down' ? '�
 
 const ACCTS = [1, 2, 3, 4]; // 股票帳戶編號
 const defaultNames = () => ACCTS.map(i => `帳戶 ${i}`);
-const empty = () => ({ acct: 1, acctNames: defaultNames(), entries: [], stocks: [], trades: [], discount: 6, lastBackup: null, nextId: 1, feeRule: 6 });
+const empty = () => ({ acct: 1, acctNames: defaultNames(), entries: [], stocks: [], trades: [], history: [], discount: 6, lastBackup: null, nextId: 1, feeRule: 6 });
 
 // 檢查資料格式，讀取與還原備份共用；不合格就丟錯
 function validate(d) {
@@ -35,11 +35,16 @@ function validate(d) {
   }
   const ids = new Set(d.stocks.map(s => s.id));
   d.trades.forEach(t => { if (!(isId(t.id) && ids.has(t.stockId) && isD(t.date) && ['buy', 'sell'].includes(t.side) && isN(t.price) && isId(t.shares) && isN(t.fee) && isN(t.tax))) bad(); });
+  if (d.history === undefined) d.history = []; // 舊資料沒有每日總值
+  const isZ = x => typeof x === 'number' && Number.isFinite(x);
+  const isHeld = h => h === undefined || (h && typeof h === 'object' && Object.values(h).every(v => Array.isArray(v) && v.length === 2 && v.every(isN)));
+  if (!Array.isArray(d.history)) bad();
+  d.history.forEach(h => { if (!(h && ACCTS.includes(h.acct) && isD(h.date) && isN(h.value) && (h.gain === null || isZ(h.gain)) && isZ(h.flow) && isHeld(h.held))) bad(); });
   const maxId = [...d.entries, ...d.stocks, ...d.trades].reduce((m, x) => Math.max(m, x.id), 0);
   return {
     acct: ACCTS.includes(d.acct) ? d.acct : 1,
     acctNames: Array.isArray(names) && names.length === ACCTS.length && names.every(x => isS(x) && x.trim()) ? names : defaultNames(),
-    entries: d.entries, stocks: d.stocks, trades: d.trades,
+    entries: d.entries, stocks: d.stocks, trades: d.trades, history: d.history,
     discount: isN(d.discount) && d.discount > 0 && d.discount <= 10 ? d.discount : 6,
     lastBackup: isD(d.lastBackup) ? d.lastBackup : null, nextId: maxId + 1, feeRule: 6
   };
@@ -58,6 +63,7 @@ function load() {
 function commit(change) {
   const next = structuredClone(db);
   change(next);
+  recordDays(next);
   try { localStorage.setItem(KEY, JSON.stringify(next)); }
   catch { toast('存檔失敗，手機空間可能不足'); return false; }
   db = next;
@@ -81,6 +87,66 @@ function sumOf(s) {
   const r = Calc.summarize(tradesOf(s.id), s.price, s.code, db.discount);
   return noQuote(s) ? { ...r, value: r.cost, unrealized: 0, pct: 0 } : r; // 還沒有現價就先不算賺賠
 }
+
+/* ---------- 每日收盤總值 ---------- */
+const markets = { listed: '', otc: '' }; // 兩邊收盤價各更新到哪一天
+// 記下最近一個收盤日各帳戶的總值。那天還是最新時會跟著修正，換到下一個收盤日後就不再變動
+function recordDays(n) {
+  const date = [...n.stocks.filter(s => s.src === 'close').map(s => s.priceDate), ...n.history.map(h => h.date)].sort().at(-1);
+  if (!date) return;
+  const allOut = markets.listed >= date && markets.otc >= date; // 兩邊都公布了還沒有價格，就是當天沒成交或要自己輸入的
+  for (const acct of ACCTS) {
+    const held = {}, price = {};
+    let ready = true;
+    for (const s of n.stocks.filter(x => x.acct === acct)) {
+      const r = Calc.summarize(tradesOf(s.id, n).filter(t => t.date <= date), s.price, s.code), none = noQuote(s, n);
+      price[s.id] = none && r.shares ? r.cost / r.shares : s.price;
+      if (!r.shares) continue;
+      held[s.id] = [r.shares, price[s.id]];
+      if (!(s.src === 'close' && s.priceDate === date) && !(allOut && (none || s.priceDate <= date))) ready = false;
+    }
+    if (!ready) continue; // 有股票還沒拿到當天收盤價，先不記，免得新舊混在一起
+    const mine = n.history.filter(h => h.acct === acct && h.date < date), prev = mine.at(-1);
+    n.history = n.history.filter(h => !(h.acct === acct && h.date === date));
+    if (!Object.keys(held).length && !(prev && prev.value)) continue;
+    const value = Object.values(held).reduce((a, [k, p]) => a + k * p, 0);
+    // 總值變動拆成兩部分：gain 是股價漲跌，flow 是買賣（或事後補登、刪除）造成的增減
+    let gain = null, flow = 0;
+    if (prev && prev.held) {
+      for (const id of new Set([...Object.keys(prev.held), ...Object.keys(held)])) {
+        const [k0, p0] = prev.held[id] || [0, 0], k1 = (held[id] || [0])[0], p1 = price[id] ?? p0;
+        const moved = tradesOf(Number(id), n).filter(t => t.date > prev.date && t.date <= date);
+        const sum = f => moved.reduce((a, t) => a + (t.side === 'buy' ? 1 : -1) * f(t), 0);
+        flow += sum(t => t.price * t.shares) + (k1 - k0 - sum(t => t.shares)) * p1;
+      }
+      gain = Math.round(value - mine.at(-1).value - flow);
+    }
+    n.history.push({ acct, date, value: Math.round(value), gain, flow: Math.round(flow), held });
+    mine.slice(0, -1).forEach(h => { delete h.held; }); // 只有最近兩天需要明細，其餘省空間
+  }
+}
+function keepDays() {
+  const next = structuredClone(db);
+  recordDays(next);
+  if (JSON.stringify(next.history) !== JSON.stringify(db.history)) commit(() => {});
+}
+const daysOf = acct => db.history.filter(h => h.acct === acct).reverse(); // 新的在上面
+function dayRow(h) {
+  const [y, m, d] = h.date.split('-').map(Number);
+  return `<div class="item"><div class="row"><strong>${h.date.slice(0, 4) === today().slice(0, 4) ? '' : y + '/'}${m}/${d}（${'日一二三四五六'[new Date(y, m - 1, d).getDay()]}）</strong><span class="num">${nt(h.value)} 元</span></div>
+    ${h.gain === null ? '<div class="sub">第一次記錄</div>' : `<div class="row"><span class="sub">股價漲跌</span><span class="num ${cls(h.gain)}">${signed(h.gain)} 元</span></div>`}
+    ${h.flow ? `<div class="row sub"><span>買賣${h.flow > 0 ? '增加' : '減少'}</span><span>${nt(Math.abs(h.flow))} 元</span></div>` : ''}</div>`;
+}
+function daysCard() {
+  const list = daysOf(db.acct);
+  return `<h3>每天收盤總值</h3>${list.length ? `<div class="list">${dayRow(list[0])}<button class="item more" data-act="days">看之前每一天 ›</button></div>`
+    : '<div class="card sub">收盤價都更新後，就會自動記下這個帳戶當天的總值。</div>'}`;
+}
+function daysDialog() {
+  form = null;
+  open(`<h2>${esc(acctName(db.acct))}　每天收盤總值</h2><p class="sub">「股價漲跌」是和上一次記錄比，不含買賣進出的錢。</p>${daysOf(db.acct).map(dayRow).join('')}<button class="wide" data-act="close">關閉</button>`);
+}
+
 const acctName = id => db.acctNames[id - 1];
 const byNewest = (a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : b.id - a.id;
 
@@ -186,6 +252,7 @@ function stockView() {
     <div class="panel"><div class="row"><span>投入成本</span><span class="num">${nt(cost)} 元</span></div>
     <div class="row"><span>已賣出賺賠</span><span class="num">${signed(re)} 元</span></div></div></div>
     <button class="cta" data-act="trade" data-side="buy">＋ 新增股票</button><div class="body">${priceStatus()}`;
+  if (all.length || daysOf(db.acct).length) html += daysCard() + (held.length ? '<h3>我的股票</h3>' : '');
   html += held.map(({ s, r }) => {
     const none = noQuote(s), typed = needTyping(s), diff = none || s.prev === null ? null : s.price - s.prev;
     return `<div class="card"><div class="row"><h2>${esc(s.name)} <span class="sub">${esc(s.code)}</span></h2><span class="num">${r.shares.toLocaleString()} 股</span></div>
@@ -407,7 +474,7 @@ function retryGap(now = new Date()) {
   return (waiting ? 3 : 30) * 60000;
 }
 async function updatePrices(manual) {
-  if (priceState === 'loading' || !heldStocks().length) return;
+  if (priceState === 'loading' || !(heldStocks().length || db.trades.some(t => t.date === today()))) return; // 今天剛賣光也要抓，才記得到今天
   if (!manual && Date.now() - lastTry < retryGap()) return applyCloses();
   lastTry = Date.now();
   priceState = 'loading';
@@ -415,9 +482,11 @@ async function updatePrices(manual) {
   const got = await Promise.allSettled([fetchListed(), fetchOtc()]);
   const ok = got.filter(r => r.status === 'fulfilled').map(r => r.value);
   closes = Object.assign({}, closes, ...ok);
+  ['listed', 'otc'].forEach((k, i) => { const c = got[i].status === 'fulfilled' && Object.values(got[i].value)[0]; if (c) markets[k] = c.date; });
   priceState = got[0].status === 'fulfilled' ? 'ok' : 'fail';
   if (priceState === 'fail') lastTry = 0;
   applyCloses();
+  keepDays();
   if (tab === 'stock') render();
   if (manual) toast(priceState === 'ok' ? '收盤價已更新' : '抓不到收盤價，請檢查網路');
 }
@@ -564,6 +633,7 @@ document.addEventListener('click', ev => {
     stockcustom() { pickStock({ name: $('#dlg [name=q]').value.trim(), code: '' }); },
     stockagain() { form.picked = null; $('#search').hidden = false; $('#rest').hidden = $('#picked').hidden = true; $('#dlg [name=q]').select(); },
     refresh() { updatePrices(true); },
+    days: daysDialog,
     names: namesForm,
     accts: acctSheet,
     acctpick() { if (commit(n => { n.acct = Number(v); })) { $('#dlg').close(); scrollTo(0, 0); } },
@@ -599,6 +669,7 @@ document.addEventListener('input', ev => {
 document.addEventListener('toggle', ev => { if (ev.target.id === 'cats') catOpen = ev.target.open; }, true);
 
 load();
+keepDays();
 render();
 setInterval(() => { rollDay(); if (!document.hidden && !$('#dlg').open && retryGap() < 30 * 60000) updatePrices(); }, 20000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) { rollDay(); updatePrices(); } });
