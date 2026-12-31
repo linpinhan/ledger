@@ -13,6 +13,9 @@ const cls = n => Math.round(n * 100) > 0 ? 'up' : Math.round(n * 100) < 0 ? 'dow
 const signed = (n, f = nt) => (cls(n) === 'up' ? '▲ ' : cls(n) === 'down' ? '▼ ' : '') + f(Math.abs(n));
 
 const ACCTS = [1, 2, 3, 4]; // 股票帳戶編號
+// 支出類別，顏色在 index.html 的 .k-xxx；以前沒有類別的支出當作一般支出
+const KINDS = { card: '卡費', mgmt: '管理費', normal: '一般支出', insure: '保費' };
+const kindOf = e => e.kind || 'normal';
 const defaultNames = () => ACCTS.map(i => `帳戶 ${i}`);
 const empty = () => ({ acct: 1, acctNames: defaultNames(), entries: [], stocks: [], trades: [], history: [], discount: 6, lastBackup: null, nextId: 1, feeRule: 6 });
 
@@ -24,7 +27,7 @@ function validate(d) {
   const isS = x => typeof x === 'string';
   const isId = x => Number.isInteger(x) && x > 0;
   if (!d || ![d.entries, d.stocks, d.trades].every(Array.isArray)) bad();
-  d.entries.forEach(e => { if (!(isId(e.id) && isD(e.date) && isN(e.amount) && ['out', 'in'].includes(e.type) && isS(e.cat) && isS(e.note))) bad(); });
+  d.entries.forEach(e => { if (!(isId(e.id) && isD(e.date) && isN(e.amount) && ['out', 'in'].includes(e.type) && isS(e.cat) && isS(e.note) && (e.kind === undefined || Object.hasOwn(KINDS, e.kind)))) bad(); });
   d.stocks.forEach(s => { if (!(isId(s.id) && isS(s.name) && isS(s.code) && isN(s.price) && isD(s.priceDate) && (s.prev === null || isN(s.prev)) && (s.closeDate === undefined || isD(s.closeDate)) && [undefined, 'close', 'manual', 'trade'].includes(s.src))) bad(); });
   d.stocks.forEach(s => { if (s.acct === undefined) s.acct = 1; if (!ACCTS.includes(s.acct)) bad(); }); // 舊資料沒有帳戶，歸到第一個
   const names = d.acctNames;
@@ -193,7 +196,7 @@ function moneyView() {
   ${isToday ? '' : '<button class="back" data-act="today">回到今天</button>'}</div></div>
   <button class="cta" data-act="entry">＋ 記一筆</button><div class="body">`;
   if (needBackup()) html += `<div class="card warn">很久沒備份了，記得備份一次。<button class="primary wide" style="margin-top:10px" data-act="export">現在備份</button></div>`;
-  html += list.length ? `<div class="list">${list.map(e => `<button class="item" data-act="entry" data-id="${e.id}"><span class="row"><span>${esc(e.cat)}</span><span class="num">${e.type === 'in' ? '收入 ' : ''}${nt(e.amount)} 元</span></span>${e.note ? `<span class="sub">${esc(e.note)}</span>` : ''}</button>`).join('')}</div>`
+  html += list.length ? `<div class="list">${list.map(e => `<button class="item ${e.type === 'out' ? `kind k-${kindOf(e)}` : ''}" data-act="entry" data-id="${e.id}">${e.type === 'out' ? `<span class="tag">${KINDS[kindOf(e)]}</span>` : ''}<span class="row"><span>${esc(e.cat)}</span><span class="num">${e.type === 'in' ? '收入 ' : ''}${nt(e.amount)} 元</span></span>${e.note ? `<span class="sub">${esc(e.note)}</span>` : ''}</button>`).join('')}</div>`
     : `<div class="empty">${I.pen}<div>${isToday ? '今天' : '這天'}還沒有紀錄</div></div>`;
   if (mon.length) html += `<details id="cats" class="card" ${catOpen ? 'open' : ''}><summary><span>${m} 月總共花了 ${nt(mOut)} 元</span></summary>
   ${mInc ? `<p class="sub">收入 ${nt(mInc)} 元，結餘 ${mInc < mOut ? '-' : ''}${nt(Math.abs(mInc - mOut))} 元</p>` : ''}${Object.entries(cats).sort((a, b) => b[1] - a[1]).map(([c, v]) =>
@@ -309,9 +312,10 @@ const fail = msg => { const e = $('#dlg .err'); e.textContent = msg; e.hidden = 
 
 function entryForm(id) {
   const e = db.entries.find(x => x.id === id);
-  form = { kind: 'entry', id, type: e ? e.type : 'out' };
+  form = { kind: 'entry', id, type: e ? e.type : 'out', cat: e ? kindOf(e) : 'normal' };
   const date = e ? e.date : day;
   open(`<form><div class="chips half"><button type="button" data-act="type" data-v="out">支出</button><button type="button" data-act="type" data-v="in">收入</button></div>
+    <div id="kinds" class="kinds" role="group" aria-label="支出類別">${Object.entries(KINDS).map(([k, name]) => `<button type="button" class="k-${k}" data-act="kind" data-v="${k}">${I.check}${name}</button>`).join('')}</div>
     <label><span id="what"></span><input name="thing" maxlength="80" autocomplete="off" enterkeyhint="next" value="${e ? esc([e.cat, e.note].filter(Boolean).join(' ')) : ''}"></label>
     <label>金額（元）<input class="amount" name="amount" inputmode="decimal" autocomplete="off" value="${e ? e.amount : ''}"></label>
     <label>日期<input type="date" name="date" required value="${date}"></label>${foot(e)}</form>`);
@@ -320,6 +324,8 @@ function entryForm(id) {
 }
 function drawType() {
   document.querySelectorAll('#dlg [data-act=type]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === form.type));
+  $('#kinds').hidden = form.type !== 'out';
+  document.querySelectorAll('#dlg [data-act=kind]').forEach(b => b.setAttribute('aria-pressed', b.dataset.v === form.cat));
   $('#what').textContent = form.type === 'out' ? '買了什麼、錢花在哪裡' : '什麼收入';
 }
 
@@ -566,7 +572,7 @@ function submit(el) {
       return fail('請輸入金額');
     }
     if (f.date.value > today() && f.date.value !== f.date.defaultValue) return fail('日期不能是未來');
-    const e = { type: form.type, cat: item, amount, note: '', date: f.date.value };
+    const e = { type: form.type, cat: item, amount, note: '', date: f.date.value, kind: form.type === 'out' ? form.cat : undefined };
     if (!commit(n => {
       if (form.id) Object.assign(n.entries.find(x => x.id === form.id), e);
       else n.entries.push({ id: n.nextId++, ...e });
@@ -639,7 +645,7 @@ function csv(kind) {
   // 文字欄若以 = + - @ 開頭，Excel 會當公式執行，前面補單引號
   const cell = v => { let s = String(v); if (typeof v === 'string' && /^[=+\-@]/.test(s)) s = "'" + s; return `"${s.replace(/"/g, '""')}"`; };
   const rows = kind === 'money'
-    ? [['日期', '收支', '項目', '金額', '備註'], ...[...db.entries].sort(byNewest).map(e => [e.date, e.type === 'in' ? '收入' : '支出', e.cat, e.amount, e.note])]
+    ? [['日期', '收支', '類別', '項目', '金額', '備註'], ...[...db.entries].sort(byNewest).map(e => [e.date, e.type === 'in' ? '收入' : '支出', e.type === 'in' ? '' : KINDS[kindOf(e)], e.cat, e.amount, e.note])]
     : [['帳戶', '日期', '股票', '代號', '買賣', '每股價格', '股數', '手續費', '交易稅', '賣出賺賠'], ...[...db.trades].sort(byNewest).map(t => {
       const s = stockOf(t.stockId), g = sumOf(s).realizedById[t.id];
       return [acctName(s.acct), t.date, s.name, s.code, t.side === 'buy' ? '買進' : '賣出', t.price, t.shares, t.fee, t.tax, g === undefined ? '' : Math.round(g)];
@@ -671,6 +677,7 @@ document.addEventListener('click', ev => {
     pick() { form = { kind: 'pick' }; open(`<form><h2>看哪一天？</h2><label>日期<input type="date" name="date" required max="${today()}" value="${day}"></label><p class="err" hidden></p><div class="btns"><button type="button" data-act="close">取消</button><button class="primary">前往</button></div></form>`); },
     entry() { entryForm(id); },
     type() { form.type = v; drawType(); },
+    kind() { form.cat = v; drawType(); },
     trade() { tradeForm(side, Number(b.dataset.stock) || undefined, id); },
     lots() { $('#dlg [name=shares]').value = v * 1000; autoFee(); },
     stockpick() { pickStock(STOCKS.find(s => s.code === v)); },

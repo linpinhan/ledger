@@ -1,6 +1,6 @@
 // 改了任何檔案後，把版本號加 1，手機下次完全關掉再開就會更新
 const PREFIX = 'dad-ledger-';
-const CACHE = PREFIX + '18';
+const CACHE = PREFIX + '19';
 const FILES = ['./', 'index.html', 'app.js', 'calc.js', 'stocks.js', 'manifest.webmanifest', 'icon-192.png', 'icon-512.png'];
 
 self.addEventListener('install', e => e.waitUntil(
