@@ -3,12 +3,10 @@
 name: 更新上櫃收盤價
 on:
   schedule:
-    # GitHub 的排程常常遲到，所以提早開始、在裡面等到官方公布當天收盤價為止
-    - cron: '41 4 * * 1-5'            # 台灣時間 12:41
-    - cron: '11,37 5 * * 1-5'         # 台灣時間 13:11、13:37
-    - cron: '7,37 6 * * 1-5'          # 台灣時間 14:07、14:37
-    - cron: '17 8 * * 1-5'            # 台灣時間 16:17，以防漏掉
-    - cron: '43 11 * * 1-5'           # 台灣時間 19:43，以防漏掉
+    # GitHub 的排程會晚好幾個小時才啟動，所以每小時排一次：
+    # 只要有一次在 09:40–15:30 之間啟動，就會待命到官方公布當天收盤價
+    - cron: '11 17-23 * * 0-4'        # 台灣時間平日 01:11–07:11
+    - cron: '11 0-12 * * 1-5'         # 台灣時間平日 08:11–20:11
   workflow_dispatch:
   push:                    # 改了這個設定檔就立刻跑一次，確認能用
     branches: [main]
@@ -20,7 +18,7 @@ permissions:
 jobs:
   update:
     runs-on: ubuntu-latest
-    timeout-minutes: 200
+    timeout-minutes: 355
     steps:
       - uses: actions/checkout@v4
       - name: 下載並整理
@@ -47,11 +45,12 @@ jobs:
               'https://www.tpex.org.tw/www/zh-tw/afterTrading/otc?type=EW&response=json' \
               && python3 /tmp/otc.py || echo '這次沒抓到'
             today=$(TZ=Asia/Taipei date +%F)
-            now=$(TZ=Asia/Taipei date +%H%M)
+            now=$((10#$(TZ=Asia/Taipei date +%H%M)))
             if grep -q "\"date\":\"$today\"" otc.json; then echo '已是今天的收盤價'; break; fi
-            # 只有平日排程、下午 3 點半以前才繼續等；放假日到時間就結束
-            if [ "$GITHUB_EVENT_NAME" != schedule ] || [ "$now" -gt 1530 ]; then break; fi
-            sleep 120
+            # 平日 09:40–15:30 才待命，其他時間抓一次就結束
+            if [ "$(TZ=Asia/Taipei date +%u)" -gt 5 ] || [ "$now" -lt 940 ] || [ "$now" -gt 1530 ]; then break; fi
+            # 收盤前 10 分鐘查一次就好，13:20 以後每分鐘查
+            if [ "$now" -lt 1320 ]; then sleep 600; else sleep 60; fi
           done
       - name: 有變動才存檔
         run: |
